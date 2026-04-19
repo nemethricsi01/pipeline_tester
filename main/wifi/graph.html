@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Pipeline Tester – Live</title>
+  <link href="/static/uplot.css" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: auto 1fr 1fr auto;
+      height: 100vh;
+      gap: 8px;
+      padding: 8px;
+      overflow: hidden;
+      font-family: Arial, sans-serif;
+    }
+    #controls {
+      grid-column: 1 / span 2;
+      display: flex; gap: 8px;
+    }
+    #controls button {
+      flex: 1; padding: 14px; font-size: 16px; font-weight: bold;
+      border: 2px solid #ccc; border-radius: 6px;
+      background: #f8f9fa; cursor: pointer;
+      transition: all .15s ease;
+    }
+    #controls button:hover { background: #e9ecef; }
+    #controls button.sel  { background: #007bff; color: #fff; border-color: #0056b3; }
+    #pauseBtn.running     { background: #28a745; color: #fff; border-color: #1e7e34; }
+    #pauseBtn.paused      { background: #dc3545; color: #fff; border-color: #c82333; }
+    .chart { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+    #info-panel {
+      grid-column: 1 / span 2;
+      display: flex; justify-content: space-around; align-items: center;
+      padding: 12px 0;
+      font-size: 15px; color: #333;
+    }
+    #gnss-time {
+      font-size: 36px; font-weight: bold; font-family: monospace;
+      color: #007bff;
+    }
+    #pwr-info { color: #555; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div id="controls">
+    <button id="pauseBtn">Pause</button>
+    <button id="s10">10 s</button>
+    <button id="s1m">1 min</button>
+    <button id="s10m">10 min</button>
+  </div>
+
+  <!-- Row 1 -->
+  <div id="chart-mag"  class="chart"></div>
+  <div id="chart-az"   class="chart"></div>
+  <!-- Row 2 -->
+  <div id="chart-adc"  class="chart"></div>
+  <div id="chart-adc2" class="chart"></div>
+  <!-- Row 3: info -->
+  <div id="info-panel">
+    <div>UTC Time: <span id="gnss-time">--:--:--.---</span></div>
+    <div id="pwr-info">V=-.--  I=-.--- A  P=-.--- W  Q=-.-- mAh</div>
+  </div>
+
+  <script src="static/uplot.js"></script>
+  <script>
+"use strict";
+
+const MAX  = 12000;
+const POLL = 500;
+let paused = false;
+let updatingData = false;
+let userZooming  = false;
+let timeWin = 30;
+
+const buf = { t:[], mx:[], my:[], mz:[], az:[], adc:[] };
+
+function msToTime(ms) {
+  const s = Math.floor(ms/1000) % 86400;
+  const h = Math.floor(s/3600);
+  const m = Math.floor((s%3600)/60);
+  const sc = s % 60;
+  const ml = ms % 1000;
+  return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(sc).padStart(2,'0')}.${String(ml).padStart(3,'0')}`;
+}
+
+function makeOpts(title, series, color) {
+  return {
+    width: 400, height: 250, title,
+    scales: { x: { time: false } },
+    series: [ {}, ...series.map((s,i) => ({
+      label: s, stroke: Array.isArray(color) ? color[i] : color, width: 1.2,
+    }))],
+    axes: [ { label: "t (ms)" }, { label: title } ],
+    hooks: { setScale: [
+      (u, key) => {
+        if (key==="x" && !window._sync && !updatingData && userZooming) {
+          window._sync = true;
+          const {min,max} = u.scales.x;
+          plots.forEach(p => { if(p!==u) p.setScale("x",{min,max}); });
+          window._sync = false;
+          paused = true; ui();
+        }
+        userZooming = false;
+      }
+    ]}
+  };
+}
+
+const plotMag = new uPlot(makeOpts("Magnetometer (µT)", ["X","Y","Z"], ["#e6194b","#3cb44b","#4363d8"]),
+                          [[],[],[],[]], document.getElementById("chart-mag"));
+const plotAz  = new uPlot(makeOpts("Azimuth (°)", ["az"], "#e6194b"),
+                          [[],[]], document.getElementById("chart-az"));
+const plotAdc = new uPlot(makeOpts("ADC Voltage (V)", ["V"], "#f58231"),
+                          [[],[]], document.getElementById("chart-adc"));
+
+const plots = [plotMag, plotAz, plotAdc];
+
+plots.forEach(p => {
+  p.root.addEventListener("mousemove", e => {
+    const r = p.root.getBoundingClientRect();
+    const l = e.clientX - r.left, t = e.clientY - r.top, idx = p.posToIdx(l);
+    plots.forEach(o => { if(o!==p) o.setCursor({left:l,top:t,idx}); });
+  });
+  p.root.addEventListener("mouseleave", () =>
+    plots.forEach(o => o.setCursor({left:null,top:null,idx:null})));
+  p.root.addEventListener("mousedown",  () => { userZooming=true; });
+  p.root.addEventListener("touchstart", () => { userZooming=true; });
+});
+
+async function fetchData() {
+  try {
+    const r = await fetch("/data");
+    const j = await r.json();
+    for (const d of j) {
+      buf.t.push(d.t); buf.mx.push(d.mx); buf.my.push(d.my);
+      buf.mz.push(d.mz); buf.az.push(d.az); buf.adc.push(d.adc);
+    }
+    if (buf.t.length > MAX) {
+      const ex = buf.t.length - MAX;
+      Object.values(buf).forEach(a => a.splice(0, ex));
+    }
+    if (buf.t.length) document.getElementById("gnss-time").textContent = msToTime(buf.t[buf.t.length-1]);
+    if (!paused) updatePlots();
+  } catch(e) { console.error("fetch err",e); }
+}
+
+async function fetchPower() {
+  try {
+    const r = await fetch("/power_data");
+    const j = await r.json();
+    if (j) {
+      document.getElementById("pwr-info").textContent =
+        `V=${j.v.toFixed(2)}  I=${j.i.toFixed(3)} A  P=${j.p.toFixed(3)} W  Q=${j.q.toFixed(2)} mAh`;
+    }
+  } catch(e) {}
+}
+
+function updatePlots() {
+  updatingData = true;
+  plotMag.setData([buf.t, buf.mx, buf.my, buf.mz]);
+  plotAz.setData([buf.t, buf.az]);
+  plotAdc.setData([buf.t, buf.adc]);
+
+  if (timeWin && buf.t.length) {
+    const now = buf.t[buf.t.length-1];
+    const mn = now - timeWin*1000;
+    plots.forEach(p => p.setScale("x",{min:mn,max:now}));
+  }
+  updatingData = false;
+}
+
+const pauseBtn = document.getElementById("pauseBtn");
+const btns = { 10: document.getElementById("s10"),
+               60: document.getElementById("s1m"),
+              600: document.getElementById("s10m") };
+
+function ui() {
+  pauseBtn.textContent = paused ? "Resume" : "Pause";
+  pauseBtn.className   = paused ? "paused" : "running";
+  Object.entries(btns).forEach(([s,b]) =>
+    b.classList.toggle("sel", Number(s)===timeWin));
+}
+
+pauseBtn.addEventListener("click", () => {
+  paused = !paused; ui();
+  if (!paused) { timeWin = 30; updatePlots(); }
+});
+Object.entries(btns).forEach(([s,b]) =>
+  b.addEventListener("click", () => { timeWin = Number(s); ui(); updatePlots(); }));
+
+ui();
+setInterval(fetchData,  POLL);
+setInterval(fetchPower, 2000);
+
+function resizeAll() {
+  plots.forEach(p => {
+    const r = p.root.parentElement.getBoundingClientRect();
+    p.setSize({ width: Math.max(r.width-4,100), height: Math.max(r.height-4,80) });
+  });
+}
+window.addEventListener("resize", resizeAll);
+setTimeout(resizeAll, 120);
+  </script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>WiFi Configuration</title>
+</head>
+<body>
+    <h1>WiFi Configuration</h1>
+    <form action="/updateconfig" method="POST" onsubmit="showRestartMessage()">
+        <label for="ssid">SSID:</label>
+        <input type="text" id="ssid" name="ssid" required><br><br>
+        <label for="password">Password:</label>
+        <input type="password" id="password" name="password" required><br><br>
+        <input type="submit" value="Submit WiFi Credentials">
+    </form>
+
+    <hr>
+
+    <h2>Set Access Point Name</h2>
+    <form action="/updateapname" method="POST" onsubmit="showRestartMessage()">
+        <label for="apname">Access Point Name:</label>
+        <input type="text" id="apname" name="apname" maxlength="32" required><br><br>
+        <input type="submit" value="Submit AP Name">
+    </form>
+
+    <h2>Saved WiFi Credentials</h2>
+    <ul id="wifi-list"></ul>
+
+    <div id="restart-message" style="display:none;">
+        <p>The controller is restarting</p>
+    </div>
+
+    <button onclick="location.href='/'">Go to Home</button>
+
+    <script>
+        function showRestartMessage() {
+            document.getElementById('restart-message').style.display = 'block';
+        }
+    </script>
+</body>
+</html>
